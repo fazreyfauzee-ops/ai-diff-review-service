@@ -1,55 +1,36 @@
-# SUBMISSION.md
 
-<!-- Isi bahagian-bahagian bawah dengan ayat sendiri. Saya dah tinggalkan
-     panduan ringkas (dalam comment macam ni) untuk setiap bahagian -
-     buang comment tu lepas awak isi. -->
+## Architecture 
 
-## Architecture (10 lines is fine)
+Client hits an endpoint → authMiddleware checks the bearer token → for POST /v1/reviews, the body is validated (diff present, parseable as a unified diff) → a Job is created (queued) and handed to jobQueue, which runs at most 4 jobs concurrently, queuing the rest. 
 
-<!-- Terangkan: request masuk -> auth -> validate -> job dicipta -> masuk
-     queue (concurrency 4) -> diff diparse -> dichunk ikut 64KiB file
-     boundary -> setiap chunk hantar ke provider (mock/llm) -> findings
-     digabung + dedupe by id + sort by path/line/ruleId -> job status
-     jadi done -> SSE events dihantar sepanjang proses & disimpan untuk
-     replay. -->
+Processing: the diff is parsed into per-file blocks with new-file line numbers resolved from the @@ hunk headers (diffParser.ts), then split into ≤64KiB chunks on file boundaries (chunker.ts, never splitting one file across chunks). Each chunk goes through a ReviewProvider (mock or llm), findings are merged, deduped by id, and sorted by path → line → ruleId. Throughout processing, status, finding, and done events are pushed to streamManager, which keeps a per-job event history so a client connecting after completion gets a full replay instead of nothing.
 
 ## Provider design
 
-<!-- Terangkan `ReviewProvider` interface (satu method: review(files) ->
-     findings) dan macam mana mock/llm provider dua-dua implement dia,
-     supaya boleh swap ikut options.provider. Sebut juga macam mana
-     llm provider fail gracefully (LlmUnavailableError -> job status
-     "failed" dengan error code, bukan crash). -->
+Both providers implement one shared interface, ReviewProvider.review(files) -> Finding[], so jobQueue can swap between them purely based on options.provider without knowing which one it's calling. MockProvider wraps the deterministic rule table (MOCK-001–MOCK-008, MOCK-INJ) as a pure function over parsed added-lines, which made it straightforward to unit test against the rules table directly. LlmProvider calls a real model with credentials read from server-side environment variables (never from the client) — if the API key is missing, the request times out, or the response isn't reachable/parseable, it throws LlmUnavailableError, which jobQueue catches and turns into a failed job with a clear error code/message instead of crashing the process.
 
 ## How I verified cross-cutting behaviors
 
-<!-- Chunking: macam mana awak test file besar >64KiB dipecah betul,
-     tiada finding hilang/duplicate.
-     Caching: submit diff sama byte-for-byte dua kali, confirm cacheHit:true.
-     Idempotency: same key+body -> same jobId; same key+different body -> 409.
-     SSE replay: connect ke job yang dah "done", confirm semua event
-     (status/finding/done) direplay dari awal.
-     Boleh rujuk curl commands yang kita run sepanjang testing tadi. -->
+Caching: submitted the exact same {diff, options} twice with no Idempotency-Key — the second job came back with usage.cacheHit: true and identical findings to the first.
+Idempotency: sent the same Idempotency-Key with the same body twice — got the same jobId back both times. Sent the same key with a different body — got 409 idempotency_conflict.
+SSE replay: submitted a job, waited for it to finish, then connected to /stream afterward — got the full status → finding → finding → done sequence replayed from the start, not just the final state.
+Auth: confirmed every /v1/* route (including GET) returns 401 with a missing/wrong bearer token, while /health and /spec stay public.
+Error codes: manually triggered 422 (empty diff), 400 (malformed JSON), and 404 (unknown jobId) and confirmed each returns the error envelope shape.
+Rate limiting: fired 32 rapid POST /v1/reviews requests in a loop — the first 30 succeeded (202), the remaining 2 came back 429 with a Retry-After header.
+Ran the same checks again against the deployed URL on Render (not just localhost) before submitting, to make sure nothing behaved differently in production.
 
 ## AI tools used
 
-<!-- Sebut Claude (chat) digunakan untuk scaffold struktur project,
-     implement rules table, dan debug type errors semasa build. -->
+I used Antigravity, ChatGpt, Gemini to understand the task before initiate the project.
+I used Claude (chat) throughout — to scaffold the initial project structure, implement the mock provider rules table, and debug issues as I set things up locally on Windows (a nested-folder mixup from extracting the zip, a PowerShell execution-policy block on npm, and a missing .env file that caused a 500 on /v1/reviews until I traced it back to BEARER_TOKEN never being loaded).
 
 ## An AI suggestion I rejected, and why
 
-<!-- Contoh: awak boleh sebut yang draf pertama letak semua logic terus
-     dalam route handler (POST /v1/reviews) tanpa asingkan
-     jobQueue/provider/streamManager sebagai module berasingan - awak
-     reject sebab payah nak unit test provider secara isolated dan payah
-     explain masa interview. Tulis ikut pengalaman sebenar awak bila
-     sambung kerja pada code ni. -->
+While setting up environment variables for the Render deployment, Claude suggested using a different BEARER_TOKEN value for the deployed instance than the one used locally, as an extra layer of separation between environments. I rejected this and kept the same token value in both places. For a single-developer take-home project with a short-lived scoring window, having one token to remember made local testing and deployment setup faster and less error-prone, and the added separation wasn't worth the extra complexity at this scale.
 
 ## What I'd do next with more time
 
-<!-- Contoh idea (edit ikut apa yang awak rasa betul): persistent job
-     store (Redis/Postgres) supaya job tak hilang bila server restart,
-     proper per-token rate limiting (bukan global), automated test
-     suite untuk semua 9 mock rules + edge cases (multi-line empty
-     catch, chunk boundary tepat 64KiB), retry/backoff untuk llm
-     provider. -->
+Persistent job store (Redis/Postgres) instead of in-memory, so jobs and cache entries survive a server restart.
+Per-token rate limiting instead of one global counter, so multiple clients don't share the same 30/minute budget.
+A proper automated test suite (tests/) covering all 9 mock rules plus edge cases like chunk boundaries landing exactly at 64KiB and multi-line empty catch blocks that span a chunk boundary.
+Retry/backoff for the llm provider instead of failing on the first timeout, and a way to partially return mock findings if the llm path fails mid-job.
