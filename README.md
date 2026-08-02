@@ -8,9 +8,7 @@ per the Xsolla take-home contract.
 ```bash
 npm install
 cp .env.example .env
-# edit .env: set BEARER_TOKEN to a secret of your choice
-# (leave LLM_API_KEY empty unless you're wiring the llm provider)
-```
+
 
 ## Run locally (dev, auto-restart on change)
 
@@ -36,15 +34,15 @@ curl http://localhost:3000/spec
 
 # Submit a review (replace token with your BEARER_TOKEN)
 curl -X POST http://localhost:3000/v1/reviews \
-  -H "Authorization: Bearer YOUR_TOKEN" \
+  -H "Authorization: Bearer mytoken123" \
   -H "Content-Type: application/json" \
   -d '{"diff": "diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -1,1 +1,1 @@\n+console.log(1)"}'
 
 # Poll the job (replace JOB_ID with the jobId returned above)
-curl http://localhost:3000/v1/reviews/JOB_ID -H "Authorization: Bearer YOUR_TOKEN"
+curl http://localhost:3000/v1/reviews/JOB_ID -H "Authorization: Bearer mytoken123"
 
 # Stream events
-curl -N http://localhost:3000/v1/reviews/JOB_ID/stream -H "Authorization: Bearer YOUR_TOKEN"
+curl -N http://localhost:3000/v1/reviews/JOB_ID/stream -H "Authorization: Bearer mytoken123"
 ```
 
 ## Environment variables
@@ -58,15 +56,9 @@ curl -N http://localhost:3000/v1/reviews/JOB_ID/stream -H "Authorization: Bearer
 
 ## Deploying
 
-Any Node-capable host works (Render, Railway, Fly.io, a VPS, or a tunnel like
-ngrok/cloudflared to your own machine). Steps for Render (free tier):
+using Render
 
-1. Push this repo to GitHub.
-2. On Render: New > Web Service > connect the repo.
-3. Build command: `npm install && npm run build`
-4. Start command: `npm start`
-5. Add environment variables `BEARER_TOKEN` (and `LLM_API_KEY` if used).
-6. Deploy, then verify `https://your-app.onrender.com/health` responds.
+URL : https://ai-diff-review-service-ru0j.onrender.com
 
 ## Project structure
 
